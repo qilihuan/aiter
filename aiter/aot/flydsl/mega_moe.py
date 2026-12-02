@@ -95,6 +95,13 @@ V41_FLASH_EP2_EXPERTS_PER_RANKS = (192,)
 # DeepSeek-V4.1-Flash EP8 deployment profile (epr48, the EP4 shape and MTPRs).
 V41_FLASH_EP8_WORLD_SIZE = 8
 V41_FLASH_EP8_EXPERTS_PER_RANKS = (48,)
+# GLM-5.3 EP8 deployment profiles (d6144 / i2048, no SwiGLU clamp): the shared expert as the 33rd slot of every rank
+# (topk 8 + 1 = 9), or computed apart (32 experts a rank, topk 8). MTPRs: decode (64 rows a rank: staged +
+# small-input 256), the prefill chunk a rank (4096, 8192) and the largest large-input capacity.
+GLM53_MODEL_DIM = 6144
+GLM53_INTER_DIM = 2048
+GLM53_PROFILES = ((33, 9), (32, 8))  # (experts per rank, topk)
+GLM53_MTPRS = (64, 4096, 8192, 32768)
 WORLD_SIZE = 8
 TOPK = 6
 MODEL_DIM = 7168
@@ -159,8 +166,8 @@ def production_jobs(
     swiglu_limit=SWIGLU_LIMIT,
     v41_flash_mtprs=V41_FLASH_MTPRS,
 ):
-    """Every geometry the service ships: V4-Pro (default shape), Kimi-K3 and
-    V4.1-Flash EP4 / EP2 / EP8 (``v41_flash_mtprs``).
+    """Every geometry the service ships: V4-Pro (default shape), Kimi-K3,
+    V4.1-Flash EP4 / EP2 / EP8 (``v41_flash_mtprs``) and GLM-5.3 EP8 (A4W4).
 
     Used by the default build so every profile is AOT-covered and none
     triggers an online JIT compile at serving time.
@@ -194,6 +201,17 @@ def production_jobs(
             model_dim=V41_FLASH_MODEL_DIM,
             inter_dim=V41_FLASH_INTER_DIM,
             swiglu_limit=swiglu_limit,
+        )
+    for experts_per_rank, topk in GLM53_PROFILES:
+        jobs += default_jobs(
+            GLM53_MTPRS,
+            (experts_per_rank,),
+            quants=("a4w4",),
+            world_size=WORLD_SIZE,
+            topk=topk,
+            model_dim=GLM53_MODEL_DIM,
+            inter_dim=GLM53_INTER_DIM,
+            swiglu_limit=0.0,
         )
     return jobs
 

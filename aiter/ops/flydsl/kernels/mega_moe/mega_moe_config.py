@@ -89,15 +89,12 @@ FUSED_LAYOUT_SWIGLU_LIMITS = {
     (8, GLM53_MODEL_DIM, GLM53_INTER_DIM, 8 * 32, 8): 0.0,
 }
 DEFAULT_FUSED_SWIGLU_LIMIT = 10.0
-# GLM-5.3 large-input kernel, GEMM2 claim order. "skew" (default): one claim counter per work shard; a launch whose
+# GLM-5.3 large-input kernel, GEMM2 claim order. "skew" (shipped): one claim counter per work shard; a launch whose
 # experts are unevenly loaded (real routing: a few hot experts) spreads its hot experts over every XCD. "xcd": the
 # XCD-affine claims of the V4-Pro tune, 8-20% faster when every expert holds the same number of rows, 15-35% slower
-# at Zipf 0.5-1.0 routing (measured at 1024..8192 rows a rank, EP8, A4W4). Read once, at import.
-GLM53_LARGE_CLAIMS = os.environ.get("AITER_MEGA_GLM53_LARGE_CLAIMS", "skew")
-if GLM53_LARGE_CLAIMS not in ("skew", "xcd"):
-    raise ValueError(
-        f"AITER_MEGA_GLM53_LARGE_CLAIMS must be 'skew' or 'xcd', got {GLM53_LARGE_CLAIMS!r}"
-    )
+# at Zipf 0.5-1.0 routing (measured at 1024..8192 rows a rank, EP8, A4W4). A constant, not an environment variable: the
+# FlyDSL AOT caches key their kernels on source text and declared variables only.
+GLM53_LARGE_CLAIMS = "skew"
 # Quant modes of the fused routes (small- and large-input kernels alike). A4W4 starts from a layout's A8W4 tune and
 # takes its own changes on top (_tune_a4w4_small / _tune_a4w4_large).
 FUSED_QUANTS = ("a8w4", "a4w4")
