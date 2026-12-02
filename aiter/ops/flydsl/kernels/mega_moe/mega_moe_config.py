@@ -59,11 +59,19 @@ V41_FLASH_EP2_LAYOUT = (2, 192, 5120, 2304)
 V41_FLASH_EP8_LAYOUT = (8, 48, 5120, 2304)
 # EP8 DeepSeek-V4-Pro, the default fused layout.
 V4_PRO_EP8_LAYOUT = (8, REFERENCE_EXPERTS_PER_RANK, V4_MODEL_DIM, V4_INTER_DIM)
+# EP8 GLM-5.3: 256 routed experts plus one shared expert per rank held as the rank's 33rd expert slot (topk 8 routed
+# + 1 shared slot = 9, the shared slot's id picked by the caller from the token's own rank), or (the "separate"
+# layout) 32 routed experts a rank and topk 8, the shared expert computed by the caller. SwiGLU is not clamped.
+GLM53_MODEL_DIM, GLM53_INTER_DIM = 6144, 2048
+GLM53_EP8_LAYOUT = (8, 33, GLM53_MODEL_DIM, GLM53_INTER_DIM)
+GLM53_SEP_EP8_LAYOUT = (8, 32, GLM53_MODEL_DIM, GLM53_INTER_DIM)
 # (world_size, model_dim, inter_dim, experts, topk) of the layouts the fused (small- and large-input) kernels
-# serve: EP8 DeepSeek-V4-Pro and EP4 / EP2 / EP8 DeepSeek-V4.1-Flash.
+# serve: EP8 DeepSeek-V4-Pro, EP4 / EP2 / EP8 DeepSeek-V4.1-Flash and EP8 GLM-5.3 (slot-fused and separate).
 FUSED_LAYOUTS = frozenset(
     {
         (8, V4_MODEL_DIM, V4_INTER_DIM, 8 * REFERENCE_EXPERTS_PER_RANK, 6),
+        (8, GLM53_MODEL_DIM, GLM53_INTER_DIM, 8 * 33, 9),
+        (8, GLM53_MODEL_DIM, GLM53_INTER_DIM, 8 * 32, 8),
         *(
             (world, model_dim, inter_dim, world * epr, 6)
             for world, epr, model_dim, inter_dim in (
@@ -74,6 +82,13 @@ FUSED_LAYOUTS = frozenset(
         ),
     }
 )
+# SwiGLU limit a fused layout is built for (the kernels take it as a compile-time constant, 0 = plain silu(gate) * up).
+# DeepSeek layouts clamp at 10.0; the GLM-5.3 layouts do not clamp.
+FUSED_LAYOUT_SWIGLU_LIMITS = {
+    (8, GLM53_MODEL_DIM, GLM53_INTER_DIM, 8 * 33, 9): 0.0,
+    (8, GLM53_MODEL_DIM, GLM53_INTER_DIM, 8 * 32, 8): 0.0,
+}
+DEFAULT_FUSED_SWIGLU_LIMIT = 10.0
 # Quant modes of the fused routes (small- and large-input kernels alike). A4W4 starts from a layout's A8W4 tune and
 # takes its own changes on top (_tune_a4w4_small / _tune_a4w4_large).
 FUSED_QUANTS = ("a8w4", "a4w4")
@@ -456,11 +471,13 @@ def fused_layout_supported(
     The small-input kernel serves every such layout up to SMALL_M_MAX_MTPR rows a
     rank on 256-CU parts, the large-input kernel the capacities in LARGE_M_MTPRS.
     """
+    layout = (world_size, model_dim, inter_dim, experts, topk)
     return (
         arch.split(":", 1)[0] == "gfx950"
-        and (world_size, model_dim, inter_dim, experts, topk) in FUSED_LAYOUTS
+        and layout in FUSED_LAYOUTS
         and quant in FUSED_QUANTS
-        and swiglu_limit == 10.0
+        and swiglu_limit
+        == FUSED_LAYOUT_SWIGLU_LIMITS.get(layout, DEFAULT_FUSED_SWIGLU_LIMIT)
         and act == "silu"
         and not fanout_masks
     )

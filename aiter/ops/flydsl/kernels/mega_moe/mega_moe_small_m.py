@@ -742,11 +742,16 @@ def g2_lds_layout(*, BM, npes, compute_bytes):
     return {"packed": packed, "weight": weight, "peer": peer, "fc": fc, "bytes": fc + 16 + npes * 4}
 
 
+# (world size, experts per rank) of the fixed-slot layouts: V4-Pro / V4.1-Flash EP8 (48), V4.1-Flash EP4 (96) and EP2
+# (192), GLM-5.3 EP8 with the shared expert as a 33rd slot (33) or computed apart (32).
+_DIRECT_FIXED_SLOT_LAYOUTS = ((8, 48), (4, 96), (2, 192), (8, 33), (8, 32))
+
+
 def _use_direct_fixed_slot(npes, experts_per_rank, max_tokens_per_rank, cap, tile_m):
     if tile_m <= 0 or max_tokens_per_rank <= 0:
         return False
     required_cap = ((npes * max_tokens_per_rank + tile_m - 1) // tile_m) * tile_m
-    return (npes, experts_per_rank) in ((8, 48), (4, 96), (2, 192)) and cap == required_cap
+    return (npes, experts_per_rank) in _DIRECT_FIXED_SLOT_LAYOUTS and cap == required_cap
 
 
 # fmt: off
@@ -798,7 +803,7 @@ def compile_mega_moe_stage1(
     fz_tile_m = int(sort_block_m)
     assert fz_cap % fz_tile_m == 0, f"fuse_cap({fz_cap}) % tile_m({fz_tile_m}) != 0"
     if not _use_direct_fixed_slot(fz_npes, fz_epr, fz_mtpr, fz_cap, fz_tile_m):
-        raise ValueError("small-input stage1 needs the EP8/48-, EP4/96- or EP2/192-expert fixed-slot layout")
+        raise ValueError(f"small-input stage1 needs a fixed-slot layout of {_DIRECT_FIXED_SLOT_LAYOUTS} (world size, experts per rank)")
     fz_total_experts = fz_npes * fz_epr
     # Producers load their token (experts, remote pointers, row, scales, weights) ahead of the payload loop and
     # quantize the bf16 input row to MXFP8 (MXFP4 for a_dtype fp4) once; a producer wave sends pre_rounds tokens

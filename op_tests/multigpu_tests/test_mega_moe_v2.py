@@ -79,6 +79,25 @@ NETWORKS = {
         "topk": 8,
         "swiglu_limit": 0.0,
     },
+    # GLM-5.3 EP8 with the shared expert held as the 33rd expert slot of every rank: 256 routed + 8 shared
+    # slots = 264 experts, topk 8 routed + 1 shared slot. Expert ids are rank-contiguous (rank r owns
+    # r * 33 .. r * 33 + 32; slot 32 is the shared one). The test routes the way the serving layer does: each token
+    # picks 8 routed experts and the shared slot of its own rank (see _SHARED_SLOT_NETWORK).
+    "glm53": {
+        "model_dim": 6144,
+        "inter_dim": 2048,
+        "experts": 264,
+        "topk": 9,
+        "swiglu_limit": 0.0,
+    },
+    # GLM-5.3 EP8 with the shared expert computed apart from MegaMoE: 32 routed experts a rank, topk 8.
+    "glm53_sep": {
+        "model_dim": 6144,
+        "inter_dim": 2048,
+        "experts": 256,
+        "topk": 8,
+        "swiglu_limit": 0.0,
+    },
     "v4_pro": {
         "model_dim": 7168,
         "inter_dim": 3072,
@@ -126,6 +145,11 @@ NETWORKS = {
         "act": "swigluoai",
     },
 }
+
+
+# Networks whose last expert slot of every rank is a shared expert every token also visits on its own rank.
+_SHARED_SLOT_NETWORKS = ("glm53",)
+_SHARED_SLOT = False
 
 
 def _setup_dist():
@@ -242,6 +266,11 @@ def _make_inputs(
     x = torch.randn(
         (tokens, model_dim), dtype=torch.bfloat16, device=device, generator=generator
     )
+    shared_slot = _SHARED_SLOT and not concentrate_experts
+    if shared_slot:
+        world_size = dist.get_world_size()
+        total_experts, total_topk = experts, topk
+        experts, topk = experts - world_size, topk - 1
     scores = torch.randn(
         (tokens, experts), dtype=torch.float32, device=device, generator=generator
     )
@@ -255,6 +284,21 @@ def _make_inputs(
         rank_of[perm] = torch.arange(experts, dtype=torch.float32, device=device)
         scores = scores + (-float(zipf) * torch.log(rank_of + 1.0))[None, :]
     values, ids = torch.topk(scores, topk, dim=-1)
+    if shared_slot:
+        # Routed expert e lives on rank e // (epr - 1) as local slot e % (epr - 1); the token's own rank holds its
+        # shared slot (local slot epr - 1) with weight 1.
+        epr = total_experts // world_size
+        ids = (ids // (epr - 1)) * epr + ids % (epr - 1)
+        values = values.softmax(dim=-1)
+        values = torch.cat([values, torch.ones_like(values[:, :1])], dim=-1)
+        ids = torch.cat(
+            [ids, torch.full_like(ids[:, :1], rank * epr + epr - 1)], dim=-1
+        )
+        return (
+            x.contiguous(),
+            values.contiguous(),
+            ids.to(torch.int32).contiguous(),
+        )
     if concentrate_experts:
         # OOB repro: route every token's top-k slots to experts [0, topk) which
         # all live on rank 0, so rank 0's route-major receive buffer must hold
@@ -1920,6 +1964,8 @@ def main():
     routes.add_argument("--time-calls", type=int, default=50)
     routes.add_argument("--time-trials", type=int, default=15)
     args = parser.parse_args()
+    global _SHARED_SLOT
+    _SHARED_SLOT = args.network in _SHARED_SLOT_NETWORKS
 
     if args.suite == "routes":
         if get_gfx() != "gfx950":
@@ -1927,8 +1973,10 @@ def main():
                 f"[SKIP] the small- and large-input routes need gfx950, got {get_gfx()}"
             )
             return
-        if args.network not in ("v4_pro", "v41_flash"):
-            raise ValueError("--suite routes needs --network v4_pro or v41_flash")
+        if args.network not in ("v4_pro", "v41_flash", "glm53", "glm53_sep"):
+            raise ValueError(
+                "--suite routes needs --network v4_pro, v41_flash, glm53 or glm53_sep"
+            )
         args.seed = 7 if args.seed is None else args.seed
         if args.rtol is None:
             args.rtol = 0.25 if args.quant == "a4w4" else 0.08
