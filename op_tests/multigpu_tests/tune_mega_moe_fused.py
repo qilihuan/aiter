@@ -12,7 +12,8 @@ size buffers at construction, so they come with ``--recipe`` (the layout's whole
         --tokens 1,8,64,256,512 --cands cands.json
     cands.json: [{"name": "dcu64", "stage1": {"num_dispatch_cu": 64}, "buckets": [64, 128]}]
     keys: stage1, stage2, fused_stage1, fused_stage2 (dataclass fields of mega_moe_config), buckets (optional).
-    --recipe base | flash_ep8 | v4pro: the network's own tune (base), or the tune of EP8 V4.1-Flash / V4-Pro.
+    --recipe base | untuned | flash_ep8 | v4pro: the network's own tune (base), the generic config, or the tune of
+    EP8 V4.1-Flash / V4-Pro.
 """
 
 from __future__ import annotations
@@ -56,11 +57,15 @@ def _apply(config, tokens):
 def _use_recipe(recipe, layout):
     # _fused_config picks a layout's tune by comparing its layout with these constants: let the network take
     # another layout's tune.
+    if recipe == "base":
+        return
+    # Take the GLM-5.3 layouts out of _fused_config's own branch.
+    mc.GLM53_EP8_LAYOUT = mc.GLM53_SEP_EP8_LAYOUT = (0, 0, 0, 0)
     if recipe == "flash_ep8":
         mc.V41_FLASH_EP8_LAYOUT = layout
     elif recipe == "v4pro":
         mc.V4_PRO_EP8_LAYOUT = layout
-    elif recipe != "base":
+    elif recipe != "untuned":
         raise ValueError(recipe)
     mc._fused_config.cache_clear()
 
@@ -137,6 +142,9 @@ def main():
                     except Exception as e:  # noqa: BLE001
                         t, rel = float("nan"), float("nan")
                         if rank == 0:
+                            import traceback
+
+                            traceback.print_exc()
                             print(f"[ERR] M={m} {c['name']}: {type(e).__name__}: {str(e)[:300]}", flush=True)
                     res.setdefault(f"{route}:{m}", {})[c["name"]] = (t, rel)
                     if rank == 0:

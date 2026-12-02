@@ -89,6 +89,15 @@ FUSED_LAYOUT_SWIGLU_LIMITS = {
     (8, GLM53_MODEL_DIM, GLM53_INTER_DIM, 8 * 32, 8): 0.0,
 }
 DEFAULT_FUSED_SWIGLU_LIMIT = 10.0
+# GLM-5.3 large-input kernel, GEMM2 claim order. "skew" (default): one claim counter per work shard; a launch whose
+# experts are unevenly loaded (real routing: a few hot experts) spreads its hot experts over every XCD. "xcd": the
+# XCD-affine claims of the V4-Pro tune, 8-20% faster when every expert holds the same number of rows, 15-35% slower
+# at Zipf 0.5-1.0 routing (measured at 1024..8192 rows a rank, EP8, A4W4). Read once, at import.
+GLM53_LARGE_CLAIMS = os.environ.get("AITER_MEGA_GLM53_LARGE_CLAIMS", "skew")
+if GLM53_LARGE_CLAIMS not in ("skew", "xcd"):
+    raise ValueError(
+        f"AITER_MEGA_GLM53_LARGE_CLAIMS must be 'skew' or 'xcd', got {GLM53_LARGE_CLAIMS!r}"
+    )
 # Quant modes of the fused routes (small- and large-input kernels alike). A4W4 starts from a layout's A8W4 tune and
 # takes its own changes on top (_tune_a4w4_small / _tune_a4w4_large).
 FUSED_QUANTS = ("a8w4", "a4w4")
@@ -1835,6 +1844,35 @@ def _tune_v4_pro_large(config: MegaMoEConfig, bucket: int) -> MegaMoEConfig:
     return config
 
 
+def _tune_glm53_large(
+    config: MegaMoEConfig, bucket: int, mtpr: int
+) -> MegaMoEConfig:
+    """EP8 GLM-5.3 large-input kernel (33 or 32 experts a rank, 6144 / 2048), measured on gfx950 (8 ranks, A4W4,
+    MTPR 8192 / 32768, uniform and Zipf 0.5 / 1.0 routes): the V4-Pro tune (_tune_v4_pro_large, the closest
+    shape: 1.2-1.5x over the untuned kernel) with the claim order of GLM53_LARGE_CLAIMS."""
+    config = _tune_v4_pro_large(config, bucket)
+    if GLM53_LARGE_CLAIMS == "skew":
+        # One claim counter per work shard, not per XCD: hot experts of a skewed launch spread over every XCD.
+        config = replace(
+            config,
+            fused_stage2=replace(
+                config.fused_stage2,
+                xcd_chunk=0,
+                m_group=0,
+                early_k=0,
+                early_p_mid=0,
+                early_xcd=False,
+            ),
+        )
+    if mtpr >= MAX_MTPR_CLASS:
+        # skip_pad keeps one claim-outcome byte per GEMM2 m-block in the A-scale LDS bytes (sort_block_m * model_dim /
+        # 32): 8 * 32768 * topk 9 / 64 m-blocks do not fit at 6144.
+        config = replace(
+            config, fused_stage2=replace(config.fused_stage2, skip_pad=False)
+        )
+    return config
+
+
 @cache
 def _fused_config(
     bucket: int,
@@ -1847,6 +1885,18 @@ def _fused_config(
 ) -> MegaMoEConfig:
     layout = (world_size, experts_per_rank, model_dim, inter_dim)
     expert_waves = (experts_per_rank + 63) // 64
+    if layout in (GLM53_EP8_LAYOUT, GLM53_SEP_EP8_LAYOUT):
+        if mtpr in LARGE_M_MTPRS:
+            return _tune_glm53_large(_large_m_config(expert_waves), bucket, mtpr)
+        # Small-input kernel: the base config. The V4.1-Flash / V4-Pro tunes (protocol knobs, early GEMM2, head
+        # pointers in SGPRs; dispatch CUs, grid multiple, tile rows, W1 cache mode, stream_w) are within +-2% of it at
+        # 1..512 rows, and tok_done needs topk <= 8.
+        block_m = _small_m_block_m(bucket, world_size)
+        return MegaMoEConfig(
+            stage1=_small_m_stage1(bucket, block_m, expert_waves),
+            stage2=_small_m_stage2(block_m),
+            p2p_quant="none",
+        )
     if mtpr in LARGE_M_MTPRS:
         config = _large_m_config(expert_waves)
         if layout == V41_FLASH_EP4_LAYOUT:
