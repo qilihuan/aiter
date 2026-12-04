@@ -60,7 +60,7 @@ def _use_recipe(recipe, layout):
     if recipe == "base":
         return
     # Take the GLM-5.3 layouts out of _fused_config's own branch.
-    mc.GLM53_EP8_LAYOUT = mc.GLM53_SEP_EP8_LAYOUT = (0, 0, 0, 0)
+    mc.GLM53_LAYOUTS = ()
     if recipe == "flash_ep8":
         mc.V41_FLASH_EP8_LAYOUT = layout
     elif recipe == "v4pro":
@@ -86,8 +86,9 @@ def main():
     a = p.parse_args()
     T._SHARED_SLOT = a.network in T._SHARED_SLOT_NETWORKS
     net = T.NETWORKS[a.network]
-    epr = net["experts"] // 8
-    _use_recipe(a.recipe, (8, epr, net["model_dim"], net["inter_dim"]))
+    ep_world = int(os.environ.get("WORLD_SIZE", "8"))
+    epr = net["experts"] // ep_world
+    _use_recipe(a.recipe, (ep_world, epr, net["model_dim"], net["inter_dim"]))
     cands = [{"name": "default"}] + (json.load(open(a.cands)) if a.cands else [])
 
     rank, world, device = T._setup_dist()
