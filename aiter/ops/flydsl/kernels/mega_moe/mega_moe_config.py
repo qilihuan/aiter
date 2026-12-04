@@ -65,6 +65,16 @@ V4_PRO_EP8_LAYOUT = (8, REFERENCE_EXPERTS_PER_RANK, V4_MODEL_DIM, V4_INTER_DIM)
 GLM53_MODEL_DIM, GLM53_INTER_DIM = 6144, 2048
 GLM53_EP8_LAYOUT = (8, 33, GLM53_MODEL_DIM, GLM53_INTER_DIM)
 GLM53_SEP_EP8_LAYOUT = (8, 32, GLM53_MODEL_DIM, GLM53_INTER_DIM)
+# EP4 GLM-5.3 (decode node of a 4 + 4 GPU PD deployment): 64 routed experts a rank plus the shared slot (65), or 64 routed
+# experts and topk 8 (separate).
+GLM53_EP4_LAYOUT = (4, 65, GLM53_MODEL_DIM, GLM53_INTER_DIM)
+GLM53_SEP_EP4_LAYOUT = (4, 64, GLM53_MODEL_DIM, GLM53_INTER_DIM)
+GLM53_LAYOUTS = (
+    GLM53_EP8_LAYOUT,
+    GLM53_SEP_EP8_LAYOUT,
+    GLM53_EP4_LAYOUT,
+    GLM53_SEP_EP4_LAYOUT,
+)
 # (world_size, model_dim, inter_dim, experts, topk) of the layouts the fused (small- and large-input) kernels
 # serve: EP8 DeepSeek-V4-Pro, EP4 / EP2 / EP8 DeepSeek-V4.1-Flash and EP8 GLM-5.3 (slot-fused and separate).
 FUSED_LAYOUTS = frozenset(
@@ -72,6 +82,8 @@ FUSED_LAYOUTS = frozenset(
         (8, V4_MODEL_DIM, V4_INTER_DIM, 8 * REFERENCE_EXPERTS_PER_RANK, 6),
         (8, GLM53_MODEL_DIM, GLM53_INTER_DIM, 8 * 33, 9),
         (8, GLM53_MODEL_DIM, GLM53_INTER_DIM, 8 * 32, 8),
+        (4, GLM53_MODEL_DIM, GLM53_INTER_DIM, 4 * 65, 9),
+        (4, GLM53_MODEL_DIM, GLM53_INTER_DIM, 4 * 64, 8),
         *(
             (world, model_dim, inter_dim, world * epr, 6)
             for world, epr, model_dim, inter_dim in (
@@ -87,6 +99,8 @@ FUSED_LAYOUTS = frozenset(
 FUSED_LAYOUT_SWIGLU_LIMITS = {
     (8, GLM53_MODEL_DIM, GLM53_INTER_DIM, 8 * 33, 9): 0.0,
     (8, GLM53_MODEL_DIM, GLM53_INTER_DIM, 8 * 32, 8): 0.0,
+    (4, GLM53_MODEL_DIM, GLM53_INTER_DIM, 4 * 65, 9): 0.0,
+    (4, GLM53_MODEL_DIM, GLM53_INTER_DIM, 4 * 64, 8): 0.0,
 }
 DEFAULT_FUSED_SWIGLU_LIMIT = 10.0
 # GLM-5.3 large-input kernel, GEMM2 claim order. "skew" (shipped): one claim counter per work shard; a launch whose
@@ -1882,7 +1896,7 @@ def _fused_config(
 ) -> MegaMoEConfig:
     layout = (world_size, experts_per_rank, model_dim, inter_dim)
     expert_waves = (experts_per_rank + 63) // 64
-    if layout in (GLM53_EP8_LAYOUT, GLM53_SEP_EP8_LAYOUT):
+    if layout in GLM53_LAYOUTS:
         if mtpr in LARGE_M_MTPRS:
             return _tune_glm53_large(_large_m_config(expert_waves), bucket, mtpr)
         # Small-input kernel: the base config. The V4.1-Flash / V4-Pro tunes (protocol knobs, early GEMM2, head

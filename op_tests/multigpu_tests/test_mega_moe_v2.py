@@ -90,7 +90,17 @@ NETWORKS = {
         "topk": 9,
         "swiglu_limit": 0.0,
     },
-    # GLM-5.3 EP8 with the shared expert computed apart from MegaMoE: 32 routed experts a rank, topk 8.
+    # GLM-5.3 EP4 (the decode node of a 4 + 4 GPU PD deployment) with the shared expert as the 65th expert slot of every
+    # rank: 256 routed + 4 shared slots = 260 experts, topk 8 routed + 1 shared slot. Run with 4 ranks.
+    "glm53_ep4": {
+        "model_dim": 6144,
+        "inter_dim": 2048,
+        "experts": 260,
+        "topk": 9,
+        "swiglu_limit": 0.0,
+    },
+    # GLM-5.3 with the shared expert computed apart from MegaMoE: 32 routed experts a rank at EP8, 64 at EP4 (4 ranks),
+    # topk 8.
     "glm53_sep": {
         "model_dim": 6144,
         "inter_dim": 2048,
@@ -148,7 +158,7 @@ NETWORKS = {
 
 
 # Networks whose last expert slot of every rank is a shared expert every token also visits on its own rank.
-_SHARED_SLOT_NETWORKS = ("glm53",)
+_SHARED_SLOT_NETWORKS = ("glm53", "glm53_ep4")
 _SHARED_SLOT = False
 
 
@@ -1973,9 +1983,15 @@ def main():
                 f"[SKIP] the small- and large-input routes need gfx950, got {get_gfx()}"
             )
             return
-        if args.network not in ("v4_pro", "v41_flash", "glm53", "glm53_sep"):
+        if args.network not in (
+            "v4_pro",
+            "v41_flash",
+            "glm53",
+            "glm53_ep4",
+            "glm53_sep",
+        ):
             raise ValueError(
-                "--suite routes needs --network v4_pro, v41_flash, glm53 or glm53_sep"
+                "--suite routes needs --network v4_pro, v41_flash, glm53, glm53_ep4 or glm53_sep"
             )
         args.seed = 7 if args.seed is None else args.seed
         if args.rtol is None:

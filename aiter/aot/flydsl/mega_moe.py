@@ -102,6 +102,12 @@ GLM53_MODEL_DIM = 6144
 GLM53_INTER_DIM = 2048
 GLM53_PROFILES = ((33, 9), (32, 8))  # (experts per rank, topk)
 GLM53_MTPRS = (64, 4096, 8192, 32768)
+# GLM-5.3 EP4 profiles (the decode node of a 4 + 4 GPU PD deployment: 64 routed experts a rank, the shared expert as the
+# 65th slot at topk 9, or apart at topk 8). MTPRs: decode (128 rows a rank: staged + small-input 256) and 512 (staged +
+# small-input 256 and 512). No large-input kernel: a decode node never runs extend.
+GLM53_EP4_WORLD_SIZE = 4
+GLM53_EP4_PROFILES = ((65, 9), (64, 8))  # (experts per rank, topk)
+GLM53_EP4_MTPRS = (128, 512)
 WORLD_SIZE = 8
 TOPK = 6
 MODEL_DIM = 7168
@@ -167,7 +173,7 @@ def production_jobs(
     v41_flash_mtprs=V41_FLASH_MTPRS,
 ):
     """Every geometry the service ships: V4-Pro (default shape), Kimi-K3,
-    V4.1-Flash EP4 / EP2 / EP8 (``v41_flash_mtprs``) and GLM-5.3 EP8 (A4W4).
+    V4.1-Flash EP4 / EP2 / EP8 (``v41_flash_mtprs``) and GLM-5.3 EP8 / EP4 (A4W4).
 
     Used by the default build so every profile is AOT-covered and none
     triggers an online JIT compile at serving time.
@@ -208,6 +214,17 @@ def production_jobs(
             (experts_per_rank,),
             quants=("a4w4",),
             world_size=WORLD_SIZE,
+            topk=topk,
+            model_dim=GLM53_MODEL_DIM,
+            inter_dim=GLM53_INTER_DIM,
+            swiglu_limit=0.0,
+        )
+    for experts_per_rank, topk in GLM53_EP4_PROFILES:
+        jobs += default_jobs(
+            GLM53_EP4_MTPRS,
+            (experts_per_rank,),
+            quants=("a4w4",),
+            world_size=GLM53_EP4_WORLD_SIZE,
             topk=topk,
             model_dim=GLM53_MODEL_DIM,
             inter_dim=GLM53_INTER_DIM,

@@ -743,8 +743,8 @@ def g2_lds_layout(*, BM, npes, compute_bytes):
 
 
 # (world size, experts per rank) of the fixed-slot layouts: V4-Pro / V4.1-Flash EP8 (48), V4.1-Flash EP4 (96) and EP2
-# (192), GLM-5.3 EP8 with the shared expert as a 33rd slot (33) or computed apart (32).
-_DIRECT_FIXED_SLOT_LAYOUTS = ((8, 48), (4, 96), (2, 192), (8, 33), (8, 32))
+# (192), GLM-5.3 EP8 with the shared expert as a 33rd slot (33) or computed apart (32), GLM-5.3 EP4 (65 / 64).
+_DIRECT_FIXED_SLOT_LAYOUTS = ((8, 48), (4, 96), (2, 192), (8, 33), (8, 32), (4, 65), (4, 64))
 
 
 def _use_direct_fixed_slot(npes, experts_per_rank, max_tokens_per_rank, cap, tile_m):

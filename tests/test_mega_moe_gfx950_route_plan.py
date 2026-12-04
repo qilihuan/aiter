@@ -79,6 +79,9 @@ GLM53_EP8 = dict(
     V4_PRO, model_dim=6144, inter_dim=2048, experts=264, topk=9, swiglu_limit=0.0
 )
 GLM53_SEP_EP8 = dict(GLM53_EP8, experts=256, topk=8)
+# EP4 GLM-5.3 (decode node of a 4 + 4 GPU PD deployment): 65 expert slots a rank (260, topk 9), or 64 (256, topk 8).
+GLM53_EP4 = dict(GLM53_EP8, world_size=4, experts=260)
+GLM53_SEP_EP4 = dict(GLM53_EP4, experts=256, topk=8)
 MTPRS = tuple(b for b in TOKEN_BUCKETS if b >= 16)
 
 
@@ -128,11 +131,19 @@ def test_fused_layout_gate_glm53():
         # The kernels clamp only when told to: a GLM layout takes limit 0 and nothing else.
         assert not fused_layout_supported(**{**layout, "swiglu_limit": 10.0})
         assert not fused_layout_supported(**layout, act="situv2")
-        assert not fused_layout_supported(**{**layout, "world_size": 4})
+        assert not fused_layout_supported(**{**layout, "world_size": 2})
+    for layout in (GLM53_EP4, GLM53_SEP_EP4):
+        for quant in ("a4w4", "a8w4"):
+            assert fused_layout_supported(**{**layout, "quant": quant})
+        assert not fused_layout_supported(**{**layout, "swiglu_limit": 10.0})
+        assert not fused_layout_supported(**{**layout, "world_size": 2})
     # The two GLM layouts are not mixable.
     assert not fused_layout_supported(**{**GLM53_EP8, "topk": 8})
     assert not fused_layout_supported(**{**GLM53_SEP_EP8, "topk": 9})
     assert not fused_layout_supported(**{**GLM53_EP8, "experts": 256})
+    assert not fused_layout_supported(**{**GLM53_EP4, "topk": 8})
+    assert not fused_layout_supported(**{**GLM53_SEP_EP4, "topk": 9})
+    assert not fused_layout_supported(**{**GLM53_EP4, "experts": 256})
 
 
 def test_small_m_capacities_pruned_to_reachable():
