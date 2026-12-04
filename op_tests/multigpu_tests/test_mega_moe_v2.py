@@ -1439,7 +1439,7 @@ def _routes_accuracy(ctx, args):
         ("c384_padded", [448] * world, 160),
         ("c384_idle", [448, 0, 7, 0, 364, 1, 0, 280][:world], 0),
     ]
-    cases = [c for c in cases if max(c[1]) <= moe.small_m_mtpr]
+    cases = [c for c in cases if max(c[1]) <= min(moe.small_m_mtpr, moe.mtpr)]
     outputs = {}
     for name, tpr, pad in cases:
         for which in range(2):
@@ -1515,7 +1515,7 @@ def _routes_edges(ctx, args):
     # keep BF16 rows, so the combine reads both formats.
     hot = torch.arange(moe.topk, dtype=ids.dtype, device=device)
     for name, n, share in (("hot60", 128, 3), ("one_rank", 64, 5), ("hot60", 448, 3)):
-        if n > moe.small_m_mtpr:
+        if n > min(moe.small_m_mtpr, moe.mtpr):
             continue
         xi, wi, ii = x[:n].clone(), w[:n].clone(), ids[:n].clone()
         ii[(torch.arange(n, device=device) % 5) < share] = hot
@@ -1548,7 +1548,9 @@ def _routes_alternation(ctx, args, outputs):
         ctx.bind(slot, which)
         if torch.rand((), generator=gen).item() < 0.3:
             # A larger staged call on the same bound layer between small-input calls.
-            n = 64 + int(torch.randint(0, 200, (), generator=gen).item())
+            n = 64 + int(
+                torch.randint(0, min(200, moe.mtpr - 63), (), generator=gen).item()
+            )
             xm = torch.randn(
                 (n, ctx.net["model_dim"]), dtype=torch.bfloat16, device=device
             )
